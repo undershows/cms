@@ -4,6 +4,39 @@ import admin from 'firebase-admin';
 
 const lastTriggered: Record<string | number, string> = {};
 
+// Sem isso uma falha do dispatch (ex.: token vencido) só aparece no log e o
+// app fica dias sem atualizar sem ninguém saber. Um e-mail a cada 6h no máximo.
+const ALERT_INTERVAL_MS = 6 * 60 * 60 * 1000;
+let lastAlertAt = 0;
+
+async function alertDispatchFailure(strapi: Core.Strapi, detail: string) {
+  const to = process.env.ALERT_EMAIL;
+  if (!to) {
+    strapi.log.warn('[alert] ALERT_EMAIL não configurado, sem alerta por e-mail.');
+    return;
+  }
+
+  const now = Date.now();
+  if (now - lastAlertAt < ALERT_INTERVAL_MS) return;
+  lastAlertAt = now;
+
+  try {
+    await strapi.plugin('email').service('email').send({
+      to: to.split(',').map((s) => s.trim()).filter(Boolean),
+      subject: '[Undershows CMS] Falha ao disparar o rebuild do app',
+      text:
+        `O CMS não conseguiu disparar o rebuild do site (${process.env.GITHUB_OWNER}/${process.env.GITHUB_REPO}).\n\n` +
+        `${detail}\n\n` +
+        'Enquanto isso não for corrigido, o que for publicado no CMS só aparece no app no build agendado diário.\n' +
+        'Um 401 normalmente é o GITHUB_TOKEN vencido: gere outro e troque no .env do servidor.\n\n' +
+        'Próximo alerta em no mínimo 6h, se a falha continuar.',
+    });
+    strapi.log.info(`[alert] E-mail de falha do dispatch enviado para ${to}.`);
+  } catch (err) {
+    strapi.log.error('[alert] Erro ao enviar e-mail de alerta:', err);
+  }
+}
+
 async function triggerGithub(strapi: Core.Strapi) {
   const owner = process.env.GITHUB_OWNER;
   const repo = process.env.GITHUB_REPO;
@@ -18,6 +51,7 @@ async function triggerGithub(strapi: Core.Strapi) {
 
   if (!owner || !repo || !token) {
     strapi.log.error('GITHUB_* env vars não configuradas, não vou disparar build.');
+    await alertDispatchFailure(strapi, 'Variáveis GITHUB_OWNER/GITHUB_REPO/GITHUB_TOKEN ausentes no .env.');
     return;
   }
 
@@ -42,6 +76,10 @@ async function triggerGithub(strapi: Core.Strapi) {
       strapi.log.error(
         `[triggerGithub] Erro ao chamar GitHub Actions: ${res.status} - ${text}`
       );
+      await alertDispatchFailure(
+        strapi,
+        `GitHub respondeu ${res.status}: ${text.slice(0, 500)}`
+      );
     } else {
       strapi.log.info(
         '[triggerGithub] GitHub Actions disparado com sucesso (repository_dispatch).'
@@ -49,6 +87,7 @@ async function triggerGithub(strapi: Core.Strapi) {
     }
   } catch (err) {
     strapi.log.error('[triggerGithub] Erro ao chamar GitHub Actions:', err);
+    await alertDispatchFailure(strapi, `Erro de rede ao chamar o GitHub: ${String(err)}`);
   }
 }
 
