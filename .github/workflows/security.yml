@@ -32,9 +32,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # histórico completo: um segredo apagado depois continua nos commits antigos
       # A gitleaks-action exige licença paga para orgs; o binário (via container) é livre.
+      # `git` (e não `dir`) varre todos os commits, não só os arquivos atuais.
       - name: Secret scan (gitleaks)
-        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:latest dir /repo -c /repo/.gitleaks.toml --redact -v
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:latest git /repo -c /repo/.gitleaks.toml --redact -v
 
   audit:
     name: Dependency audit
